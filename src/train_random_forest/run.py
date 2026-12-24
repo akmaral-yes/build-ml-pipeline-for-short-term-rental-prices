@@ -9,6 +9,7 @@ import shutil
 import matplotlib.pyplot as plt
 
 import mlflow
+import mlflow.sklearn
 import json
 
 import pandas as pd
@@ -51,11 +52,9 @@ def go(args):
     # Fix the random seed for the Random Forest, so we get reproducible results
     rf_config['random_state'] = args.random_seed
 
-    ######################################
-    # Use run.use_artifact(...).file() to get the train and validation artifact (args.trainval_artifact)
-    # and save the returned path in train_local_path
-    trainval_local_path = # YOUR CODE HERE
-    ######################################
+    # Download the train and validation data from W&B
+    logger.info(f"Downloading {args.trainval_artifact}")
+    trainval_local_path = run.use_artifact(args.trainval_artifact).file()
 
     X = pd.read_csv(trainval_local_path)
     y = X.pop("price")  # this removes the column "price" from X and puts it into y
@@ -73,10 +72,8 @@ def go(args):
     # Then fit it to the X_train, y_train data
     logger.info("Fitting")
 
-    ######################################
-    # Fit the pipeline sk_pipe by calling the .fit method on X_train and y_train
-    # YOUR CODE HERE
-    ######################################
+    # Fit the inference pipeline (preprocessing and Random Forest together) on the training data
+    sk_pipe.fit(X_train, y_train)
 
     # Compute r2 and MAE
     logger.info("Scoring")
@@ -94,30 +91,32 @@ def go(args):
     if os.path.exists("random_forest_dir"):
         shutil.rmtree("random_forest_dir")
 
-    ######################################
-    # Save the sk_pipe pipeline as a mlflow.sklearn model in the directory "random_forest_dir"
-    # HINT: use mlflow.sklearn.save_model
-    # YOUR CODE HERE
-    ######################################
+    # Export the fitted pipeline as an MLflow sklearn model. The signature records the expected
+    # input columns and the output type.
+    mlflow.sklearn.save_model(
+        sk_pipe,
+        "random_forest_dir",
+        signature=mlflow.models.infer_signature(X_val, y_pred),
+        input_example=X_train.iloc[:5],
+    )
 
-    ######################################
-    # Upload the model we just exported to W&B
-    # HINT: use wandb.Artifact to create an artifact. Use args.output_artifact as artifact name, "model_export" as
-    # type, provide a description and add rf_config as metadata. Then, use the .add_dir method of the artifact instance
-    # you just created to add the "random_forest_dir" directory to the artifact, and finally use
-    # run.log_artifact to log the artifact to the run
-    # YOUR CODE HERE
-    ######################################
+    # Upload the exported model to W&B
+    logger.info(f"Uploading {args.output_artifact} to Weights & Biases")
+    artifact = wandb.Artifact(
+        args.output_artifact,
+        type="model_export",
+        description="Random Forest inference pipeline (preprocessing and model) exported with MLflow",
+        metadata=rf_config,
+    )
+    artifact.add_dir("random_forest_dir")
+    run.log_artifact(artifact)
 
     # Plot feature importance
     fig_feat_imp = plot_feature_importance(sk_pipe, processed_features)
 
-    ######################################
-    # Here we save r_squared under the "r2" key
+    # Log the validation metrics (r2 and MAE) to W&B
     run.summary['r2'] = r_squared
-    # Now log the variable "mae" under the key "mae".
-    # YOUR CODE HERE
-    ######################################
+    run.summary['mae'] = mae
 
     # Upload to W&B the feture importance visualization
     run.log(
@@ -126,14 +125,25 @@ def go(args):
         }
     )
 
+    run.finish()
+
 
 def plot_feature_importance(pipe, feat_names):
-    # We collect the feature importance for all non-nlp features first
-    feat_imp = pipe["random_forest"].feature_importances_[: len(feat_names)-1]
-    # For the NLP feature we sum across all the TF-IDF dimensions into a global
-    # NLP importance
-    nlp_importance = sum(pipe["random_forest"].feature_importances_[len(feat_names) - 1:])
-    feat_imp = np.asarray(np.append(feat_imp, nlp_importance))  # Using np.asarray for future compatibility
+    # Some features become several columns after preprocessing (one-hot encoding for
+    # neighbourhood_group, TF-IDF for name). We sum the importance of those columns, so
+    # there is exactly one value for each name in feat_names
+    importances = pipe["random_forest"].feature_importances_
+    preprocessor = pipe["preprocessor"]
+    feat_imp = []
+    for step_name, _, columns in preprocessor.transformers_:
+        if step_name == "remainder":
+            continue
+        step_importances = importances[preprocessor.output_indices_[step_name]]
+        if len(step_importances) == len(columns):
+            feat_imp.extend(step_importances)
+        else:
+            feat_imp.append(step_importances.sum())
+    feat_imp = np.asarray(feat_imp)
     fig_feat_imp, sub_feat_imp = plt.subplots(figsize=(10, 10), layout='constrained')  # Using constrained layout
     sub_feat_imp.bar(np.arange(feat_imp.shape[0]), feat_imp, color="r", align="center")
     sub_feat_imp.set_xticks(np.arange(feat_imp.shape[0]))
@@ -152,12 +162,13 @@ def get_inference_pipeline(rf_config, max_tfidf_features):
     # (nor during training). That is not true for neighbourhood_group
     ordinal_categorical_preproc = OrdinalEncoder()
 
-    ######################################
-    # Build a pipeline with two steps:
-    # 1 - A SimpleImputer(strategy="most_frequent") to impute missing values
-    # 2 - A OneHotEncoder() step to encode the variable
-    non_ordinal_categorical_preproc = # YOUR CODE HERE
-    ######################################
+    # Non-ordinal categorical preprocessing, in two steps:
+    # 1 - Impute missing values with the most frequent value
+    # 2 - One-hot encode the variable
+    non_ordinal_categorical_preproc = make_pipeline(
+        SimpleImputer(strategy="most_frequent"),
+        OneHotEncoder(),
+    )
 
     # Let's impute the numerical columns to make sure we can handle missing values
     # (note that we do not scale because the RF algorithm does not need that)
@@ -218,12 +229,13 @@ def get_inference_pipeline(rf_config, max_tfidf_features):
     # Create random forest
     random_forest = RandomForestRegressor(**rf_config)
 
-    ######################################
-    # Create the inference pipeline. The pipeline must have 2 steps: a step called "preprocessor" applying the
-    # ColumnTransformer instance that we saved in the `preprocessor` variable, and a step called "random_forest"
-    # with the random forest instance that we just saved in the `random_forest` variable.
-    # HINT: Use the explicit Pipeline constructor so you can assign the names to the steps, do not use make_pipeline
-    sk_pipe = # YOUR CODE HERE
+    # Create the inference pipeline: the preprocessing step followed by the Random Forest
+    sk_pipe = Pipeline(
+        steps=[
+            ("preprocessor", preprocessor),
+            ("random_forest", random_forest),
+        ]
+    )
 
     return sk_pipe, processed_features
 
