@@ -36,6 +36,13 @@ def go(args):
     logger.info("Converting last_review to datetime")
     df["last_review"] = pd.to_datetime(df["last_review"])
 
+    # Drop listings located outside of the NYC area
+    logger.info("Keeping listings inside the NYC boundaries")
+    rows_before = len(df)
+    idx = df["longitude"].between(-74.25, -73.50) & df["latitude"].between(40.5, 41.2)
+    df = df[idx].copy()
+    logger.info("Dropped %d listings outside NYC, %d rows left", rows_before - len(df), len(df))
+
     logger.info("Saving cleaned data to %s", OUTPUT_FILE)
     df.to_csv(OUTPUT_FILE, index=False)
 
