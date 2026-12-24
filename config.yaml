@@ -18,6 +18,8 @@ data_check:
   csv: "clean_sample.csv:latest"
   ref: "clean_sample.csv:reference"
   kl_threshold: 0.2
+data_split:
+  input: "clean_sample.csv:latest"
 modeling:
   # Fraction of data to use for test (the remaining will be used for train and validation)
   test_size: 0.2
