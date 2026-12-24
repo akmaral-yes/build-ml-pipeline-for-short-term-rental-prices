@@ -10,6 +10,7 @@ dependencies:
   - scikit-learn=1.7.2
   - jupyterlab=4.4.7
   - ydata-profiling=4.17.0
+  - setuptools=80.10.2  # ydata-profiling imports pkg_resources, removed in newer setuptools
   - ipywidgets=8.1.7
   - pip:
       - mlflow==3.3.2
