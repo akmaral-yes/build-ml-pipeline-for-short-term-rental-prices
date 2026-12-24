@@ -5,22 +5,22 @@ entry_points:
   main:
     parameters:
       input_artifact:
-        description: ## ADD DESCRIPTION
+        description: Name and version of the W&B artifact to clean, for example sample.csv:latest
         type: string
       output_artifact:
-        description: ## ADD DESCRIPTION
+        description: Name of the W&B artifact to create with the cleaned data
         type: string
       output_type:
-        description: ## ADD DESCRIPTION
+        description: Type of the output artifact, used to group artifacts in W&B
         type: string
       output_description:
-        description: ## ADD DESCRIPTION
+        description: Short description of the output artifact
         type: string
       min_price:
-        description: ## ADD DESCRIPTION
+        description: Minimum nightly price in dollars to keep (inclusive)
         type: float
       max_price:
-        description: ## ADD DESCRIPTION
+        description: Maximum nightly price in dollars to keep (inclusive)
         type: float
 
     command: >-
